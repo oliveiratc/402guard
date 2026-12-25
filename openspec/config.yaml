@@ -1,0 +1,27 @@
+schema: spec-driven
+
+context: |
+  Projeto: 402Guard — inspetor pré-pagamento stateless e sem custódia para desafios HTTP 402 (protocolo x402 v2).
+  Idioma de todos os artefatos, comentários e documentação: português do Brasil (exceto palavras-chave estruturais do OpenSpec e identificadores de código).
+  Arquitetura: Monorepo TypeScript (npm workspaces) com Node.js >= 20, strict mode:
+    - packages/core: motor determinístico de parsing/validação x402 v2, anti-SSRF, heurísticas e interface ReputationProvider
+    - packages/sdk: wrapper fetch MIT com hard caps, allowlist/blocklist, cache TTL, Idempotency-Key e fail-closed padrão
+    - apps/api: API Express protegida por @x402/express (@x402/core + @x402/evm) + CDP Facilitator (Base Mainnet e Base Sepolia)
+    - apps/mcp: servidor MCP expondo a tool inspect_x402_challenge
+    - apps/web: landing/docs estática (HTML + CSS + JS puro, WCAG AA, SEO básico) para Firebase Hosting
+  Hospedagem alvo: API em Cloud Functions 2nd gen / Firebase App Hosting; web estático em Firebase Hosting.
+  Segurança: zero custódia de chaves do cliente, nunca logar segredos ou PAYMENT-SIGNATURE, bloqueio anti-SSRF estrito, .env no .gitignore.
+  Testes: Vitest cobrindo todos os cenários das specs (incluindo suíte adversarial >= 20 cenários).
+
+rules:
+  proposal:
+    - Referenciar o PRD em openspec/prds/402guard-mvp.md
+    - Explicitar o que entra e o que fica fora do MVP
+  specs:
+    - Todo requisito Must do PRD deve ser coberto por ao menos um Scenario GIVEN/WHEN/THEN
+    - Usar palavras-chave estruturais ADDED/MODIFIED/REMOVED, Requirement, Scenario, GIVEN/WHEN/THEN
+  design:
+    - Documentar ordem dos middlewares (validação/SSRF/idempotência antes da liquidação x402)
+    - Documentar contratos JSON, códigos de motivo e estratégia de testes adversariais
+  tasks:
+    - Tarefas pequenas, ordenadas e verificáveis com testes cobrindo os cenários das specs

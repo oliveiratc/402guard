@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>402Guard — Defesa pré-pagamento sem custódia para x402</title>
+  <meta name="description" content="Proteja agentes de IA e servidores MCP contra loops, tokens falsos e sequestro de payTo no protocolo x402 v2. SDK local grátis e API por $0,005/inspeção.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#conteudo-principal">Ir para o conteúdo principal</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="#topo" class="brand" aria-label="402Guard início">
+        <span class="brand-badge" aria-hidden="true">402</span>
+        <span>402Guard</span>
+      </a>
+      <nav aria-label="Navegação principal" class="nav-links">
+        <a href="#integracao">Integração</a>
+        <a href="#precos">Preços</a>
+        <a href="#politica-falha">Fail-Closed</a>
+        <a href="#calculadora">Calculadora</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="conteudo-principal">
+    <section id="topo" class="hero">
+      <div class="container hero-grid">
+        <div>
+          <p class="eyebrow">x402 v2 • Base Mainnet &amp; Sepolia • Sem custódia</p>
+          <h1>Trave pagamentos HTTP 402 antes que o agente assine</h1>
+          <p class="lead">
+            Inspeção pré-pagamento <em>stateless</em> para agentes de IA e servidores MCP.
+            Valide USDC canônico, tetos rígidos anti-loop, bloqueio SSRF e <em>prompt injection</em>
+            sem entregar chaves privadas a terceiros.
+          </p>
+          <div class="cta-row">
+            <a class="btn btn-primary" href="#integracao">Ver integração em 5 linhas</a>
+            <a class="btn btn-secondary" href="#calculadora">Simular custo mensal</a>
+          </div>
+        </div>
+        <div class="hero-card" aria-label="Resumo de resposta do 402Guard">
+          <div class="card-bar">
+            <span>POST /v1/inspect</span>
+            <span class="status-pill status-block">BLOCK</span>
+          </div>
+          <pre><code>{
+  "verdict": "BLOCK",
+  "riskScore": 100,
+  "canonicalAsset": false,
+  "network": "eip155:8453",
+  "reasons": [
+    {
+      "code": "NON_CANONICAL_ASSET",
+      "severity": "critical"
+    }
+  ]
+}</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section id="integracao" class="section">
+      <div class="container">
+        <h2>Integração em 5 linhas</h2>
+        <p class="section-intro">
+          As travas estáticas e o <em>hard cap</em> rodam localmente de graça no SDK MIT antes de qualquer chamada externa.
+        </p>
+        <div class="code-panel">
+          <pre><code>import { createGuardedFetch } from '@402guard/sdk';
+
+const guardedFetch = createGuardedFetch({
+  guardUrl: 'https://api.402guard.dev/v1/inspect',
+  maxPerCallAtomic: '500000', // $0,50 USDC por chamada
+  maxPerHourAtomic: '2000000', // $2,00 USDC por hora
+  onPaymentRequired: ({ response, challenge }) =&gt; signAndRetry(response, challenge),
+});</code></pre>
+        </div>
+        <div class="features-grid">
+          <article class="feature-card">
+            <h3>Travas locais gratuitas</h3>
+            <p>Validação de USDC canônico na Base, <em>hard cap</em> atômico e blocklist sem depender de rede.</p>
+          </article>
+          <article class="feature-card">
+            <h3>Anti-SSRF e anti-injection</h3>
+            <p>Bloqueia IPs privados, metadata de nuvem, esquemas proibidos e instruções maliciosas no desafio.</p>
+          </article>
+          <article class="feature-card">
+            <h3>MCP nativo</h3>
+            <p>Exponha a tool <code>inspect_x402_challenge</code> com o mesmo contrato determinístico da API REST.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="precos" class="section section-alt">
+      <div class="container">
+        <h2>Preços transparentes, sem “compute units”</h2>
+        <p class="section-intro">
+          Você paga apenas quando usa inspeção dinâmica em produção. <em>Retries</em> com a mesma <code>Idempotency-Key</code> não são cobrados.
+        </p>
+        <div class="pricing-grid">
+          <article class="pricing-card">
+            <h3>SDK Local (MIT)</h3>
+            <p class="price">$0<span>/sempre</span></p>
+            <ul>
+              <li>Parsing estrito de <code>PAYMENT-REQUIRED</code> v2</li>
+              <li>Checagem USDC canônico (Base Mainnet e Sepolia)</li>
+              <li><em>Hard caps</em> por chamada, hora e dia</li>
+              <li>Allowlist/blocklist e cache TTL local</li>
+            </ul>
+          </article>
+          <article class="pricing-card pricing-featured">
+            <h3>API / MCP Dinâmico</h3>
+            <p class="price">$0,005<span>/inspeção</span></p>
+            <ul>
+              <li>1 chamada = 1 veredito (<code>ALLOW</code> / <code>WARN</code> / <code>BLOCK</code>)</li>
+              <li><em>Retries</em> idempotentes grátis (TTL 10 min)</li>
+              <li>Heurísticas de <code>payTo</code> dinâmico e <em>prompt injection</em></li>
+              <li>Liquidação via padrão aberto x402 (Base Mainnet)</li>
+            </ul>
+          </article>
+          <article class="pricing-card">
+            <h3>Sandbox Base Sepolia</h3>
+            <p class="price">$0<span>/testes</span></p>
+            <ul>
+              <li>Mesmo contrato JSON de produção</li>
+              <li>Ideal para CI e suíte adversarial</li>
+              <li>Sem necessidade de USDC real</li>
+              <li>Zero custódia de chaves privadas</li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="politica-falha" class="section">
+      <div class="container">
+        <h2>Comportamento em falha: fail-closed por padrão</h2>
+        <div class="compare-grid">
+          <article class="compare-card compare-recommended">
+            <h3><code>fail-closed</code> (padrão)</h3>
+            <p>
+              Se a API do 402Guard retornar erro 5xx, falha de rede ou exceder o timeout (<code>500ms</code> padrão),
+              o SDK bloqueia o pagamento com <code>GuardUnavailableError</code>. Protege contra drenagem silenciosa.
+            </p>
+          </article>
+          <article class="compare-card">
+            <h3><code>fail-open</code> (opcional)</h3>
+            <p>
+              Ativado apenas de forma explícita (<code>failOpen: true</code>). Libera o callback de assinatura
+              somente se todas as travas estáticas locais e o <em>hard cap</em> tiverem passado, emitindo aviso estruturado.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="calculadora" class="section section-alt">
+      <div class="container calc-wrapper">
+        <div>
+          <h2>Calculadora de custo mensal</h2>
+          <p class="section-intro">
+            Estime quanto custa proteger chamadas x402 fora da sua allowlist com preço fixo de <strong>$0,005 por inspeção</strong>.
+          </p>
+        </div>
+        <div class="calc-card">
+          <label for="inspections-input">Inspeções dinâmicas por mês</label>
+          <input
+            id="inspections-input"
+            name="inspections"
+            type="number"
+            min="0"
+            step="100"
+            value="1000"
+            inputmode="numeric"
+            aria-describedby="calc-help calc-warning"
+          >
+          <p id="calc-help" class="field-help">
+            O SDK local e os <em>retries</em> idempotentes custam $0,00.
+          </p>
+          <div class="calc-result" aria-live="polite">
+            <span class="calc-label">Estimativa mensal</span>
+            <strong id="calc-output">$5,00</strong>
+          </div>
+          <p id="calc-warning" class="field-warning" role="status" hidden></p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p>402Guard MVP — camada stateless e sem custódia para x402 v2.</p>
+      <p>Licença do SDK: MIT.</p>
+    </div>
+  </footer>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>

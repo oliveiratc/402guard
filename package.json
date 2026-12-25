@@ -1,0 +1,26 @@
+{
+  "name": "402guard",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Camada de defesa pré-pagamento stateless e sem custódia para desafios HTTP 402 (x402 v2).",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "build": "tsc -b packages/core packages/sdk apps/api apps/mcp",
+    "typecheck": "tsc -b packages/core packages/sdk apps/api apps/mcp --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "clean": "node -e \"const fs=require('fs'); for (const p of ['packages/core/dist','packages/sdk/dist','apps/api/dist','apps/mcp/dist']) fs.rmSync(p,{recursive:true,force:true});\""
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0",
+    "vitest": "^5.1.2"
+  }
+}

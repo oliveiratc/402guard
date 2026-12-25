@@ -1,0 +1,46 @@
+{
+  "name": "402guard-core",
+  "version": "0.1.0",
+  "description": "Zero-dependency deterministic parser, anti-SSRF guard, and x402 v2 pre-payment validation rules.",
+  "type": "module",
+  "license": "MIT",
+  "author": "oliveiratc",
+  "homepage": "https://github.com/oliveiratc/402guard#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/oliveiratc/402guard.git",
+    "directory": "packages/core"
+  },
+  "bugs": {
+    "url": "https://github.com/oliveiratc/402guard/issues"
+  },
+  "keywords": [
+    "x402",
+    "http-402",
+    "ai-agents",
+    "security",
+    "ssrf",
+    "usdc",
+    "base",
+    "mcp"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

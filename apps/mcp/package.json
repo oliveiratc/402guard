@@ -1,0 +1,16 @@
+{
+  "name": "@402guard/mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "402guard-core": "0.1.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "zod": "^4.6.7"
+  }
+}

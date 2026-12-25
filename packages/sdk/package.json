@@ -1,0 +1,50 @@
+{
+  "name": "402guard-sdk",
+  "version": "0.1.0",
+  "description": "Guarded fetch wrapper for HTTP 402 (x402 v2) AI agents with hard spend caps, fail-closed defaults, TTL cache, and optional remote inspection.",
+  "type": "module",
+  "license": "MIT",
+  "author": "oliveiratc",
+  "homepage": "https://github.com/oliveiratc/402guard#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/oliveiratc/402guard.git",
+    "directory": "packages/sdk"
+  },
+  "bugs": {
+    "url": "https://github.com/oliveiratc/402guard/issues"
+  },
+  "keywords": [
+    "x402",
+    "http-402",
+    "ai-agents",
+    "fetch",
+    "sdk",
+    "security",
+    "usdc",
+    "base",
+    "mcp"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "402guard-core": "0.1.0"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}
