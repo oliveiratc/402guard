@@ -18,3 +18,9 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test
+      - name: Guard against legacy @402guard/ scope in active files
+        run: |
+          if grep -rnE '@402guard/(core|sdk)' packages apps README.md; then
+            echo "Found legacy @402guard/core or @402guard/sdk reference."
+            exit 1
+          fi

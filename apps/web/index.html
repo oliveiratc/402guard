@@ -72,10 +72,10 @@
           As travas estáticas e o <em>hard cap</em> rodam localmente de graça no SDK MIT antes de qualquer chamada externa.
         </p>
         <div class="code-panel">
-          <pre><code>import { createGuardedFetch } from '@402guard/sdk';
+          <pre><code>import { createGuardedFetch } from '402guard-sdk';
 
 const guardedFetch = createGuardedFetch({
-  guardUrl: 'https://api.402guard.dev/v1/inspect',
+  guardUrl: 'https://grid402.online/api/v1/x402-guard',
   maxPerCallAtomic: '500000', // $0,50 USDC por chamada
   maxPerHourAtomic: '2000000', // $2,00 USDC por hora
   onPaymentRequired: ({ response, challenge }) =&gt; signAndRetry(response, challenge),
