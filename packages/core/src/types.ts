@@ -76,6 +76,8 @@ export interface InspectionResult {
   canonicalAsset: boolean;
   requestId: string;
   cached?: boolean | undefined;
+  enrichment?: Record<string, unknown> | undefined;
+  oracleProof?: Record<string, unknown> | undefined;
 }
 
 export interface ReputationFinding {

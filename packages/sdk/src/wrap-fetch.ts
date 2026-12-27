@@ -108,6 +108,15 @@ function normalizeInspectionResult(raw: unknown, fallbackMaxAmount: string): Ins
       ? obj.request_id
       : crypto.randomUUID();
   const reasons = Array.isArray(obj.reasons) ? (obj.reasons as InspectionResult['reasons']) : [];
+  const enrichment =
+    obj.enrichment && typeof obj.enrichment === 'object' && !Array.isArray(obj.enrichment)
+      ? (obj.enrichment as Record<string, unknown>)
+      : undefined;
+  const rawProof = obj.oracleProof ?? obj._oracle_proof;
+  const oracleProof =
+    rawProof && typeof rawProof === 'object' && !Array.isArray(rawProof)
+      ? (rawProof as Record<string, unknown>)
+      : undefined;
 
   return {
     verdict,
@@ -118,6 +127,8 @@ function normalizeInspectionResult(raw: unknown, fallbackMaxAmount: string): Ins
     network,
     canonicalAsset,
     requestId,
+    ...(enrichment !== undefined ? { enrichment } : {}),
+    ...(oracleProof !== undefined ? { oracleProof } : {}),
   };
 }
 
