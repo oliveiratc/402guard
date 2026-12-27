@@ -4,6 +4,8 @@ Guarded `fetch` wrapper for autonomous AI agents paying **HTTP 402 (`x402 v2`)**
 
 Runs free offline checks from `402guard-core` first, enforces atomic spend caps (per call, hour, and day), caches remote verdicts with `Idempotency-Key`, and defaults to **`fail-closed`** when a remote guard is unavailable.
 
+> **Static anti-SSRF scope:** Both local checks (`402guard-core`) and the default hosted inspection (`POST /api/v1/x402-guard`) perform **static** URL/IP/wildcard checks without external DNS resolution and do **not** protect against DNS rebinding (the caller performs the actual HTTP connection).
+
 ## Install
 
 ```bash
@@ -37,7 +39,7 @@ const guardedFetch = createGuardedFetch({
   guardUrl: 'https://grid402.online/api/v1/x402-guard',
   // Optional: use a prepaid Session Pass (USDC, Stripe, or Pix) to avoid per-call tx fees
   guardHeaders: process.env.GRID402_SESSION_PASS
-    ? { 'X-Grid402-Session-Pass': process.env.GRID402_SESSION_PASS }
+    ? { 'X-Payment': process.env.GRID402_SESSION_PASS }
     : undefined,
   guardExtraBody: { enrich: true }, // Optional local sanctions index check
   maxPerCallAtomic: '500000',
