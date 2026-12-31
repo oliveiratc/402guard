@@ -1,11 +1,13 @@
 import crypto from 'node:crypto';
 import {
   DEFAULT_MAX_AMOUNT_ATOMIC,
+  MAX_CHALLENGE_BYTES,
   inspectLocal,
   parseChallenge,
   type InspectionPolicy,
   type InspectionResult,
   type X402ChallengeV2,
+  type X402PaymentOption,
 } from '402guard-core';
 import { BudgetTracker } from './budget.js';
 import { VerdictCache } from './cache.js';
@@ -145,79 +147,403 @@ function buildBudgetBlockedResult(
   };
 }
 
-async function buildSanitizedPaymentResponse(
-  original: Response,
-  filteredChallenge: X402ChallengeV2,
-  originalAcceptsCount: number,
+const SAFE_RESPONSE_HEADERS = new Set([
+  'cache-control',
+  'date',
+  'etag',
+  'retry-after',
+  'vary',
+  'x-request-id',
+  'request-id',
+]);
+
+const ALTERNATE_CHALLENGE_HEADERS = [
+  'x-payment-required',
+  'x-payment',
+  'payment',
+  'payment-required-v1',
+  'settlement-overrides',
+];
+
+const FORBIDDEN_BODY_KEYS = new Set([
+  'paymentrequired',
+  'payment-required',
+  'paymentrequiredheader',
+  'challenge',
+  'settlementoverrides',
+]);
+
+const NESTED_CHALLENGE_KEYS = new Set([
+  'accepts',
+  'x402version',
+  'paymentrequired',
+  'payment-required',
+  'paymentrequiredheader',
+  'challenge',
+  'payto',
+  'maxamountrequired',
+  'settlementoverrides',
+]);
+
+function throwFailClosed(
+  message: string,
   maxAmountAtomic: string,
   inspection: InspectionResult,
-): Promise<Response> {
-  const sanitizedHeaders = new Headers(original.headers);
-  const filteredHeader = Buffer.from(JSON.stringify(filteredChallenge), 'utf8').toString('base64');
-  sanitizedHeaders.set('PAYMENT-REQUIRED', filteredHeader);
-  sanitizedHeaders.delete('X-PAYMENT-REQUIRED');
-  sanitizedHeaders.delete('content-length');
-  sanitizedHeaders.delete('content-encoding');
+): never {
+  const blocked: InspectionResult = {
+    ...inspection,
+    verdict: 'BLOCK',
+    riskScore: 100,
+    reasons: [
+      {
+        code: 'INVALID_CHALLENGE',
+        severity: 'critical',
+        message,
+      },
+    ],
+    suggestedMaxAmount: maxAmountAtomic,
+  };
+  throw new GuardBlockedError(
+    `Pagamento bloqueado em modo fail-closed: ${message}`,
+    'INVALID_CHALLENGE',
+    blocked,
+  );
+}
 
-  let bodyBytes: ArrayBuffer;
-  try {
-    bodyBytes = await original.clone().arrayBuffer();
-  } catch {
-    bodyBytes = new ArrayBuffer(0);
+function canonicalizeOption(opt: X402PaymentOption): X402PaymentOption {
+  const out: X402PaymentOption = {
+    scheme: opt.scheme,
+    network: opt.network,
+    asset: opt.asset,
+    amount: opt.amount,
+    payTo: opt.payTo,
+  };
+  if (opt.maxTimeoutSeconds !== undefined) {
+    out.maxTimeoutSeconds = opt.maxTimeoutSeconds;
   }
+  if (opt.extra !== undefined) {
+    out.extra = opt.extra;
+  }
+  return out;
+}
 
-  let nextBody: BodyInit = bodyBytes;
-  if (bodyBytes.byteLength > 0) {
-    const contentType = (original.headers.get('content-type') ?? '').toLowerCase();
-    const rawText = Buffer.from(bodyBytes).toString('utf8');
-    let parsedBody: unknown = undefined;
-    let isJson = false;
-
-    if (contentType.includes('json') || rawText.trimStart().startsWith('{') || rawText.trimStart().startsWith('[')) {
-      try {
-        parsedBody = JSON.parse(rawText) as unknown;
-        isJson = true;
-      } catch {
-        isJson = false;
-      }
+function buildCanonicalChallenge(
+  challenge: X402ChallengeV2,
+  selectedOption: X402PaymentOption,
+): X402ChallengeV2 {
+  const canonical: X402ChallengeV2 = {
+    x402Version: 2,
+    accepts: [canonicalizeOption(selectedOption)],
+  };
+  if (challenge.error !== undefined) {
+    canonical.error = challenge.error;
+  }
+  if (challenge.resource !== undefined) {
+    const resource: NonNullable<X402ChallengeV2['resource']> = {
+      url: challenge.resource.url,
+    };
+    if (challenge.resource.description !== undefined) {
+      resource.description = challenge.resource.description;
     }
+    if (challenge.resource.mimeType !== undefined) {
+      resource.mimeType = challenge.resource.mimeType;
+    }
+    canonical.resource = resource;
+  }
+  if (challenge.extensions !== undefined) {
+    canonical.extensions = challenge.extensions;
+  }
+  return canonical;
+}
 
-    if (isJson && parsedBody && typeof parsedBody === 'object' && !Array.isArray(parsedBody)) {
-      const bodyObj = parsedBody as Record<string, unknown>;
-      if (Array.isArray(bodyObj.accepts)) {
-        nextBody = JSON.stringify({
-          ...bodyObj,
-          accepts: filteredChallenge.accepts,
-        });
-        if (!sanitizedHeaders.get('content-type')) {
-          sanitizedHeaders.set('content-type', 'application/json');
-        }
-      }
-    } else if (originalAcceptsCount > 1 && !isJson) {
-      // Fail-closed: resposta ambigua com multiplas opcoes e corpo nao-JSON que poderia carregar desafio paralelo.
-      const blocked: InspectionResult = {
-        ...inspection,
-        verdict: 'BLOCK',
-        riskScore: 100,
-        reasons: [
-          {
-            code: 'INVALID_CHALLENGE',
-            severity: 'critical',
-            message:
-              'Desafio ambíguo com múltiplas opções em accepts[] e corpo HTTP não-JSON; bloqueado em modo fail-closed.',
-          },
-        ],
-        suggestedMaxAmount: maxAmountAtomic,
-      };
-      throw new GuardBlockedError(
-        'Pagamento bloqueado em modo fail-closed: corpo não-JSON com múltiplas opções de pagamento.',
-        'INVALID_CHALLENGE',
-        blocked,
+function hasNestedChallengeKey(value: unknown, depth = 0): boolean {
+  if (depth > 8 || value === null || typeof value !== 'object') {
+    return false;
+  }
+  if (Array.isArray(value)) {
+    return value.some((item) => hasNestedChallengeKey(item, depth + 1));
+  }
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (depth >= 1 && NESTED_CHALLENGE_KEYS.has(k.toLowerCase())) {
+      return true;
+    }
+    if (hasNestedChallengeKey(v, depth + 1)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function optionsMatch(raw: unknown, canonical: X402PaymentOption): boolean {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return false;
+  }
+  const obj = raw as Record<string, unknown>;
+  return (
+    obj.scheme === canonical.scheme &&
+    obj.network === canonical.network &&
+    obj.asset === canonical.asset &&
+    obj.amount === canonical.amount &&
+    obj.payTo === canonical.payTo
+  );
+}
+
+async function readBodyBytesWithLimit(
+  response: Response,
+  maxBytes: number,
+  maxAmountAtomic: string,
+  inspection: InspectionResult,
+): Promise<Uint8Array> {
+  const declaredLen = response.headers.get('content-length');
+  if (declaredLen !== null && /^\d+$/.test(declaredLen.trim())) {
+    if (Number(declaredLen.trim()) > maxBytes) {
+      throwFailClosed(
+        `Corpo HTTP 402 excede o limite máximo de ${maxBytes} bytes.`,
+        maxAmountAtomic,
+        inspection,
       );
     }
   }
 
-  return new Response(nextBody, {
+  if (!response.body) {
+    return new Uint8Array(0);
+  }
+
+  let reader: ReadableStreamDefaultReader<Uint8Array>;
+  try {
+    reader = response.body.getReader();
+  } catch {
+    throwFailClosed(
+      'Falha ao abrir stream do corpo HTTP 402 durante validação de isolamento.',
+      maxAmountAtomic,
+      inspection,
+    );
+  }
+
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      if (!value || value.byteLength === 0) {
+        continue;
+      }
+      total += value.byteLength;
+      if (total > maxBytes) {
+        void reader.cancel().catch(() => undefined);
+        throwFailClosed(
+          `Corpo HTTP 402 excede o limite máximo de ${maxBytes} bytes.`,
+          maxAmountAtomic,
+          inspection,
+        );
+      }
+      chunks.push(value);
+    }
+  } catch (error) {
+    if (error instanceof GuardBlockedError) {
+      throw error;
+    }
+    throwFailClosed(
+      'Falha ao ler corpo HTTP 402 durante validação de isolamento.',
+      maxAmountAtomic,
+      inspection,
+    );
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignora lock já liberado
+    }
+  }
+
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
+}
+
+/**
+ * Constrói uma resposta HTTP 402 isolada estritamente a partir do desafio
+ * canônico x402 v2 já validado e da única opção autorizada e reservada.
+ *
+ * Compatibilidade x402 v2:
+ * - Preserva `x402Version: 2`, `accepts: [selectedOption]` e os campos
+ *   opcionais legítimos (`error`, `resource`, `extensions`).
+ * - Header `PAYMENT-REQUIRED` é reemitido em Base64 do desafio canônico.
+ * - Corpo é reconstruído como JSON canônico (nunca repassa JSON arbitrário).
+ * - Apenas headers de metadados seguros (`SAFE_RESPONSE_HEADERS`) são mantidos.
+ * - Fail-closed em headers alternativos, JSON inválido/não-objeto, campos
+ *   aninhados de desafio, conflito com o header canônico, corpo > 64 KB ou
+ *   falha de leitura do corpo.
+ */
+async function buildSanitizedPaymentResponse(
+  original: Response,
+  originalChallenge: X402ChallengeV2,
+  selectedOption: X402PaymentOption,
+  maxAmountAtomic: string,
+  inspection: InspectionResult,
+): Promise<Response> {
+  // Rejeita headers alternativos que poderiam carregar desafio paralelo não autorizado.
+  for (const altHeader of ALTERNATE_CHALLENGE_HEADERS) {
+    if (original.headers.has(altHeader)) {
+      throwFailClosed(
+        `Header alternativo de pagamento não permitido: ${altHeader}.`,
+        maxAmountAtomic,
+        inspection,
+      );
+    }
+  }
+
+  // Lê o corpo com limite estrito de bytes e fail-closed em erro de leitura.
+  const bodyBytes = await readBodyBytesWithLimit(
+    original,
+    MAX_CHALLENGE_BYTES,
+    maxAmountAtomic,
+    inspection,
+  );
+
+  if (bodyBytes.byteLength > 0) {
+    let rawText: string;
+    try {
+      rawText = new TextDecoder('utf-8', { fatal: true }).decode(bodyBytes);
+    } catch {
+      throwFailClosed(
+        'Corpo HTTP 402 contém bytes UTF-8 inválidos.',
+        maxAmountAtomic,
+        inspection,
+      );
+    }
+
+    if (rawText.trim().length > 0) {
+      let parsedBody: unknown;
+      try {
+        parsedBody = JSON.parse(rawText) as unknown;
+      } catch {
+        throwFailClosed(
+          'Corpo HTTP 402 não é JSON válido.',
+          maxAmountAtomic,
+          inspection,
+        );
+      }
+
+      if (!parsedBody || typeof parsedBody !== 'object' || Array.isArray(parsedBody)) {
+        throwFailClosed(
+          'Corpo HTTP 402 deve ser um objeto JSON ou vazio.',
+          maxAmountAtomic,
+          inspection,
+        );
+      }
+
+      const bodyObj = parsedBody as Record<string, unknown>;
+      for (const key of Object.keys(bodyObj)) {
+        if (FORBIDDEN_BODY_KEYS.has(key.toLowerCase())) {
+          throwFailClosed(
+            `Corpo HTTP 402 contém campo alternativo de desafio (${key}).`,
+            maxAmountAtomic,
+            inspection,
+          );
+        }
+      }
+
+      // Detecta desafios aninhados em qualquer profundidade.
+      for (const [key, val] of Object.entries(bodyObj)) {
+        const lower = key.toLowerCase();
+        if (lower === 'accepts' || lower === 'resource' || lower === 'extensions') {
+          continue;
+        }
+        if (hasNestedChallengeKey(val, 1)) {
+          throwFailClosed(
+            `Corpo HTTP 402 contém desafio aninhado não permitido em "${key}".`,
+            maxAmountAtomic,
+            inspection,
+          );
+        }
+      }
+
+      if (bodyObj.x402Version !== undefined && bodyObj.x402Version !== 2) {
+        throwFailClosed(
+          `Corpo HTTP 402 contém x402Version conflitante (${String(bodyObj.x402Version)}).`,
+          maxAmountAtomic,
+          inspection,
+        );
+      }
+
+      if (bodyObj.resource !== undefined) {
+        if (
+          !bodyObj.resource ||
+          typeof bodyObj.resource !== 'object' ||
+          Array.isArray(bodyObj.resource)
+        ) {
+          throwFailClosed(
+            'Corpo HTTP 402 contém campo resource inválido.',
+            maxAmountAtomic,
+            inspection,
+          );
+        }
+        const bodyResUrl = (bodyObj.resource as Record<string, unknown>).url;
+        if (
+          bodyResUrl !== undefined &&
+          originalChallenge.resource?.url !== undefined &&
+          bodyResUrl !== originalChallenge.resource.url
+        ) {
+          throwFailClosed(
+            'Corpo HTTP 402 contém resource.url conflitante com o desafio canônico.',
+            maxAmountAtomic,
+            inspection,
+          );
+        }
+      }
+
+      if (bodyObj.accepts !== undefined) {
+        if (!Array.isArray(bodyObj.accepts)) {
+          throwFailClosed(
+            'Corpo HTTP 402 contém campo accepts inválido.',
+            maxAmountAtomic,
+            inspection,
+          );
+        }
+        if (bodyObj.accepts.length !== originalChallenge.accepts.length) {
+          throwFailClosed(
+            'Corpo HTTP 402 contém quantidade de opções em accepts[] conflitante com o header canônico.',
+            maxAmountAtomic,
+            inspection,
+          );
+        }
+        for (let i = 0; i < bodyObj.accepts.length; i += 1) {
+          if (!optionsMatch(bodyObj.accepts[i], originalChallenge.accepts[i]!)) {
+            throwFailClosed(
+              `Corpo HTTP 402 contém accepts[${i}] conflitante com o header canônico.`,
+              maxAmountAtomic,
+              inspection,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  // Reconstrói headers a partir de allowlist e desafio canônico de opção única.
+  const canonicalChallenge = buildCanonicalChallenge(originalChallenge, selectedOption);
+  const canonicalJson = JSON.stringify(canonicalChallenge);
+  const canonicalHeader = Buffer.from(canonicalJson, 'utf8').toString('base64');
+
+  const sanitizedHeaders = new Headers();
+  for (const [k, v] of original.headers.entries()) {
+    if (SAFE_RESPONSE_HEADERS.has(k.toLowerCase())) {
+      sanitizedHeaders.set(k, v);
+    }
+  }
+  sanitizedHeaders.set('PAYMENT-REQUIRED', canonicalHeader);
+  sanitizedHeaders.set('Content-Type', 'application/json; charset=utf-8');
+
+  return new Response(canonicalJson, {
     status: original.status,
     statusText: original.statusText,
     headers: sanitizedHeaders,
@@ -422,11 +748,11 @@ export function createGuardedFetch(config: GuardedFetchConfig): typeof fetch {
       );
     }
 
-    // 4. Sanitiza resposta HTTP 402 para que o callback nao possa ler opcoes nao autorizadas.
+    // 4. Sanitiza resposta HTTP 402 a partir do desafio canônico (opção única autorizada).
     const sanitizedResponse = await buildSanitizedPaymentResponse(
       response,
-      challenge,
-      parsed.challenge.accepts.length,
+      parsed.challenge,
+      primaryOption,
       maxPerCallAtomic,
       finalInspection,
     );

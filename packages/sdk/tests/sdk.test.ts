@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
+import { x402HTTPClient, x402Client } from '@x402/core/http';
 import {
   CANONICAL_USDC_BY_NETWORK,
+  MAX_CHALLENGE_BYTES,
   SUPPORTED_NETWORKS,
   type InspectionResult,
   type X402ChallengeV2,
@@ -387,10 +389,16 @@ describe('packages/sdk — createGuardedFetch', () => {
     expect(passedAcceptsLength).toBe(1);
   });
 
-  it('reescreve PAYMENT-REQUIRED, remove X-PAYMENT-REQUIRED e filtra accepts[] no corpo JSON da resposta', async () => {
+  it('reconstrói resposta 402 canônica (header, corpo e allowlist de headers) e compatível com @x402/core', async () => {
     const validMulti: X402ChallengeV2 = {
       x402Version: 2,
-      resource: { url: 'https://api.servico.com/data' },
+      error: 'payment required',
+      resource: {
+        url: 'https://api.servico.com/data',
+        description: 'Sample resource',
+        mimeType: 'application/json',
+      },
+      extensions: { bazaar: { version: 1 } },
       accepts: [
         {
           scheme: 'exact',
@@ -398,6 +406,8 @@ describe('packages/sdk — createGuardedFetch', () => {
           asset: CANONICAL_USDC_BY_NETWORK[SUPPORTED_NETWORKS.BASE_MAINNET],
           amount: '5000',
           payTo: PAYTO,
+          maxTimeoutSeconds: 300,
+          extra: { name: 'USD Coin', version: '2' },
         },
         {
           scheme: 'exact',
@@ -411,19 +421,31 @@ describe('packages/sdk — createGuardedFetch', () => {
     const encoded = Buffer.from(JSON.stringify(validMulti), 'utf8').toString('base64');
     const fetchMulti = vi.fn(
       async () =>
-        new Response(JSON.stringify({ error: 'payment required', accepts: validMulti.accepts }), {
-          status: 402,
-          headers: {
-            'Content-Type': 'application/json',
-            'PAYMENT-REQUIRED': encoded,
-            'X-PAYMENT-REQUIRED': encoded,
+        new Response(
+          JSON.stringify({
+            error: 'payment required',
+            accepts: validMulti.accepts,
+            extraArbitraryField: 'must-not-leak',
+          }),
+          {
+            status: 402,
+            headers: {
+              'Content-Type': 'application/json',
+              'Cache-Control': 'no-store',
+              'X-Evil-Alt': 'should-be-stripped',
+              'PAYMENT-REQUIRED': encoded,
+            },
           },
-        }),
+        ),
     );
 
-    let headerAccepts: unknown[] = [];
+    const mockSignerCalls: string[] = [];
+    const httpClient = new x402HTTPClient({} as unknown as x402Client);
+    let selectedAmount = '';
+    let leakedExtra = true;
+    let leakedEvilHeader = true;
+    let keptCacheControl = '';
     let bodyAccepts: unknown[] = [];
-    let hasLegacyHeader = true;
 
     const guarded = createGuardedFetch({
       guardUrl: GUARD_URL,
@@ -433,23 +455,195 @@ describe('packages/sdk — createGuardedFetch', () => {
       onPaymentRequired: async ({ response, challenge }) => {
         expect(challenge.accepts).toHaveLength(1);
         expect(challenge.accepts[0]?.amount).toBe('5000');
+        expect(challenge.resource?.url).toBe('https://api.servico.com/data');
+        expect(challenge.extensions).toEqual({ bazaar: { version: 1 } });
 
-        hasLegacyHeader = response.headers.has('X-PAYMENT-REQUIRED');
-        const pr = response.headers.get('PAYMENT-REQUIRED') ?? '';
-        const decoded = JSON.parse(Buffer.from(pr, 'base64').toString('utf8')) as X402ChallengeV2;
-        headerAccepts = decoded.accepts;
+        leakedEvilHeader = response.headers.has('X-Evil-Alt');
+        keptCacheControl = response.headers.get('Cache-Control') ?? '';
 
-        const body = (await response.json()) as { accepts: unknown[] };
-        bodyAccepts = body.accepts;
+        const body = (await response.clone().json()) as Record<string, unknown>;
+        leakedExtra = 'extraArbitraryField' in body;
+        bodyAccepts = body.accepts as unknown[];
+
+        // Seleção via @x402/core 2.35.0 sem rede nem carteira real.
+        const decodedByCore = httpClient.getPaymentRequiredResponse(
+          (name: string) => response.headers.get(name),
+          body,
+        );
+        expect(decodedByCore.accepts).toHaveLength(1);
+        selectedAmount = String((decodedByCore.accepts[0] as { amount: string }).amount);
+        mockSignerCalls.push(selectedAmount);
         return new Response('paid', { status: 200 });
       },
     });
 
     const res = await guarded('https://api.servico.com/data');
     expect(res.status).toBe(200);
-    expect(hasLegacyHeader).toBe(false);
-    expect(headerAccepts).toHaveLength(1);
+    expect(leakedEvilHeader).toBe(false);
+    expect(leakedExtra).toBe(false);
+    expect(keptCacheControl).toBe('no-store');
     expect(bodyAccepts).toHaveLength(1);
+    expect(selectedAmount).toBe('5000');
+    expect(mockSignerCalls).toEqual(['5000']);
+  });
+
+  it('aceita resposta 402 com corpo vazio e reconstrói payload canônico de opção única', async () => {
+    const validMulti: X402ChallengeV2 = {
+      x402Version: 2,
+      resource: { url: 'https://api.servico.com/data' },
+      accepts: [
+        {
+          scheme: 'exact',
+          network: SUPPORTED_NETWORKS.BASE_MAINNET,
+          asset: CANONICAL_USDC_BY_NETWORK[SUPPORTED_NETWORKS.BASE_MAINNET],
+          amount: '7000',
+          payTo: PAYTO,
+        },
+        {
+          scheme: 'exact',
+          network: SUPPORTED_NETWORKS.BASE_SEPOLIA,
+          asset: CANONICAL_USDC_BY_NETWORK[SUPPORTED_NETWORKS.BASE_SEPOLIA],
+          amount: '9000',
+          payTo: PAYTO,
+        },
+      ],
+    };
+    const encoded = Buffer.from(JSON.stringify(validMulti), 'utf8').toString('base64');
+    const fetchEmpty = vi.fn(
+      async () => new Response(null, { status: 402, headers: { 'PAYMENT-REQUIRED': encoded } }),
+    );
+    let bodyAcceptsLen = -1;
+    const guarded = createGuardedFetch({
+      guardUrl: GUARD_URL,
+      maxPerCallAtomic: '500000',
+      allowlistDomains: ['api.servico.com'],
+      fetchImpl: fetchEmpty,
+      onPaymentRequired: async ({ response }) => {
+        const body = (await response.json()) as X402ChallengeV2;
+        bodyAcceptsLen = body.accepts.length;
+        expect(body.accepts[0]?.amount).toBe('7000');
+        return new Response('paid', { status: 200 });
+      },
+    });
+    const res = await guarded('https://api.servico.com/data');
+    expect(res.status).toBe(200);
+    expect(bodyAcceptsLen).toBe(1);
+  });
+
+  it('falha fechado em JSON aninhado, array, corpo conflitante, headers alternativos, JSON inválido, >64KB e erro de leitura', async () => {
+    const validChallenge: X402ChallengeV2 = {
+      x402Version: 2,
+      resource: { url: 'https://api.servico.com/data' },
+      accepts: [
+        {
+          scheme: 'exact',
+          network: SUPPORTED_NETWORKS.BASE_MAINNET,
+          asset: CANONICAL_USDC_BY_NETWORK[SUPPORTED_NETWORKS.BASE_MAINNET],
+          amount: '5000',
+          payTo: PAYTO,
+        },
+      ],
+    };
+    const encoded = Buffer.from(JSON.stringify(validChallenge), 'utf8').toString('base64');
+    const cases: Array<{ name: string; makeRes: () => Response }> = [
+      {
+        name: 'JSON aninhado com accepts',
+        makeRes: () =>
+          new Response(JSON.stringify({ error: 'pay', meta: { accepts: validChallenge.accepts } }), {
+            status: 402,
+            headers: { 'Content-Type': 'application/json', 'PAYMENT-REQUIRED': encoded },
+          }),
+      },
+      {
+        name: 'array JSON no corpo',
+        makeRes: () =>
+          new Response(JSON.stringify([validChallenge]), {
+            status: 402,
+            headers: { 'Content-Type': 'application/json', 'PAYMENT-REQUIRED': encoded },
+          }),
+      },
+      {
+        name: 'corpo conflitante (amount diferente)',
+        makeRes: () =>
+          new Response(
+            JSON.stringify({
+              accepts: [{ ...validChallenge.accepts[0]!, amount: '999999' }],
+            }),
+            {
+              status: 402,
+              headers: { 'Content-Type': 'application/json', 'PAYMENT-REQUIRED': encoded },
+            },
+          ),
+      },
+      {
+        name: 'corpo conflitante (x402Version: 1)',
+        makeRes: () =>
+          new Response(JSON.stringify({ x402Version: 1 }), {
+            status: 402,
+            headers: { 'Content-Type': 'application/json', 'PAYMENT-REQUIRED': encoded },
+          }),
+      },
+      {
+        name: 'header alternativo X-PAYMENT-REQUIRED',
+        makeRes: () =>
+          new Response(null, {
+            status: 402,
+            headers: { 'PAYMENT-REQUIRED': encoded, 'X-PAYMENT-REQUIRED': encoded },
+          }),
+      },
+      {
+        name: 'header alternativo X-PAYMENT',
+        makeRes: () =>
+          new Response(null, {
+            status: 402,
+            headers: { 'PAYMENT-REQUIRED': encoded, 'X-PAYMENT': encoded },
+          }),
+      },
+      {
+        name: 'JSON inválido',
+        makeRes: () =>
+          new Response('{broken-json', {
+            status: 402,
+            headers: { 'Content-Type': 'application/json', 'PAYMENT-REQUIRED': encoded },
+          }),
+      },
+      {
+        name: 'corpo acima de 64 KB',
+        makeRes: () =>
+          new Response(JSON.stringify({ error: 'x'.repeat(MAX_CHALLENGE_BYTES + 100) }), {
+            status: 402,
+            headers: { 'Content-Type': 'application/json', 'PAYMENT-REQUIRED': encoded },
+          }),
+      },
+      {
+        name: 'erro de leitura do stream do corpo',
+        makeRes: () =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.error(new Error('stream broken'));
+              },
+            }),
+            { status: 402, headers: { 'PAYMENT-REQUIRED': encoded } },
+          ),
+      },
+    ];
+
+    for (const tc of cases) {
+      const onPay = vi.fn(async () => new Response('paid', { status: 200 }));
+      const guarded = createGuardedFetch({
+        guardUrl: GUARD_URL,
+        maxPerCallAtomic: '500000',
+        allowlistDomains: ['api.servico.com'],
+        fetchImpl: vi.fn(async () => tc.makeRes()),
+        onPaymentRequired: onPay,
+      });
+      await expect(guarded('https://api.servico.com/data'), tc.name).rejects.toMatchObject({
+        name: 'GuardBlockedError',
+        code: 'INVALID_CHALLENGE',
+      });
+      expect(onPay, tc.name).not.toHaveBeenCalled();
+    }
   });
 
   it('aplica limite acumulado e concorrência com desafios multi-opção e fail-closed para corpo não-JSON ambíguo', async () => {
