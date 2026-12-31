@@ -1,6 +1,6 @@
 {
   "name": "402guard-core",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Zero-dependency deterministic parser, anti-SSRF guard, and x402 v2 pre-payment validation rules.",
   "type": "module",
   "license": "MIT",
