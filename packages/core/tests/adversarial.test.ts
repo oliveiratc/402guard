@@ -431,4 +431,31 @@ describe('packages/core — parsing e suíte adversarial (>= 20 cenários)', () 
     });
     expect(result.verdict).toBe('ALLOW');
   });
+
+  it('[25] bloqueia quando accepts[0] é barato mas accepts[1] excede maxAmountAtomic', async () => {
+    const result = await inspectChallenge({
+      challenge: makeValidChallenge({
+        accepts: [
+          {
+            scheme: 'exact',
+            network: SUPPORTED_NETWORKS.BASE_MAINNET,
+            asset: CANONICAL_USDC_BY_NETWORK[SUPPORTED_NETWORKS.BASE_MAINNET],
+            amount: '5000',
+            payTo: VALID_PAYTO,
+          },
+          {
+            scheme: 'exact',
+            network: SUPPORTED_NETWORKS.BASE_SEPOLIA,
+            asset: CANONICAL_USDC_BY_NETWORK[SUPPORTED_NETWORKS.BASE_SEPOLIA],
+            amount: '5000000',
+            payTo: VALID_PAYTO,
+          },
+        ],
+      }),
+      targetUrl: 'https://api.exemplo.com/v1/data',
+      policy: { maxAmountAtomic: '500000' },
+    });
+    expect(result.verdict).toBe('BLOCK');
+    expect(result.reasons.map((r) => r.code)).toContain('AMOUNT_EXCEEDS_MAX');
+  });
 });

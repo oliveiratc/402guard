@@ -153,36 +153,42 @@ function evaluateCoreRules(
     };
   }
 
-  const assetCheck = evaluateAssetNetworkAndPayTo(primaryOption, input.policy);
-  findings.push(...assetCheck.findings);
+  let allCanonical = true;
+  const promptTexts: unknown[] = [
+    challenge.error,
+    challenge.resource?.description,
+    challenge.resource?.mimeType,
+    challenge.resource?.url,
+    challenge.extensions,
+  ];
 
-  findings.push(
-    ...evaluateDomainAndPayToPolicy(
-      input.targetUrl,
-      resourceUrl,
-      primaryOption.payTo,
-      input.policy,
-    ),
-  );
+  for (const option of challenge.accepts) {
+    const assetCheck = evaluateAssetNetworkAndPayTo(option, input.policy);
+    if (!assetCheck.canonicalAsset) {
+      allCanonical = false;
+    }
+    findings.push(...assetCheck.findings);
 
-  findings.push(...evaluatePrice(primaryOption.amount, suggestedMaxAmount));
+    findings.push(
+      ...evaluateDomainAndPayToPolicy(
+        input.targetUrl,
+        resourceUrl,
+        option.payTo,
+        input.policy,
+      ),
+    );
 
-  findings.push(
-    ...evaluatePromptInjection([
-      challenge.error,
-      challenge.resource?.description,
-      challenge.resource?.mimeType,
-      challenge.resource?.url,
-      challenge.extensions,
-      primaryOption.extra,
-    ]),
-  );
+    findings.push(...evaluatePrice(option.amount, suggestedMaxAmount));
+    promptTexts.push(option.extra);
+  }
+
+  findings.push(...evaluatePromptInjection(promptTexts));
 
   return {
     findings,
     suggestedMaxAmount,
     network: primaryOption.network,
-    canonicalAsset: assetCheck.canonicalAsset,
+    canonicalAsset: allCanonical,
     requestId,
     challenge,
   };
@@ -218,15 +224,21 @@ export async function inspectChallenge(
       ? options.reputationProviders
       : [DEFAULT_REPUTATION_PROVIDER];
 
-  if (evaluated.challenge && primaryOption) {
-    for (const provider of providers) {
-      const providerFindings = await provider.check({
-        targetUrl: input.targetUrl,
-        resourceUrl: evaluated.challenge.resource?.url,
-        payTo: primaryOption.payTo,
-        network: primaryOption.network,
-      });
-      evaluated.findings.push(...providerFindings);
+  if (evaluated.challenge && evaluated.challenge.accepts.length > 0) {
+    const seen = new Set<string>();
+    for (const option of evaluated.challenge.accepts) {
+      const key = `${option.payTo.toLowerCase()}|${option.network}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      for (const provider of providers) {
+        const providerFindings = await provider.check({
+          targetUrl: input.targetUrl,
+          resourceUrl: evaluated.challenge.resource?.url,
+          payTo: option.payTo,
+          network: option.network,
+        });
+        evaluated.findings.push(...providerFindings);
+      }
     }
   }
 

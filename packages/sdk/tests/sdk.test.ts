@@ -312,4 +312,78 @@ describe('packages/sdk — createGuardedFetch', () => {
     await expect(guarded('https://api.servico.com/data')).rejects.toThrow(GuardUnavailableError);
     expect(onPaymentRequired).not.toHaveBeenCalled();
   });
+
+  it('bloqueia quando accepts[1] excede maxPerCallAtomic e repassa apenas accepts[0] quando válido', async () => {
+    const mixedChallenge: X402ChallengeV2 = {
+      x402Version: 2,
+      resource: { url: 'https://api.servico.com/data' },
+      accepts: [
+        {
+          scheme: 'exact',
+          network: SUPPORTED_NETWORKS.BASE_MAINNET,
+          asset: CANONICAL_USDC_BY_NETWORK[SUPPORTED_NETWORKS.BASE_MAINNET],
+          amount: '5000',
+          payTo: PAYTO,
+        },
+        {
+          scheme: 'exact',
+          network: SUPPORTED_NETWORKS.BASE_SEPOLIA,
+          asset: CANONICAL_USDC_BY_NETWORK[SUPPORTED_NETWORKS.BASE_SEPOLIA],
+          amount: '5000000',
+          payTo: PAYTO,
+        },
+      ],
+    };
+    const fetchMixed = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ error: 'payment required' }), {
+          status: 402,
+          headers: {
+            'PAYMENT-REQUIRED': Buffer.from(JSON.stringify(mixedChallenge), 'utf8').toString('base64'),
+          },
+        }),
+    );
+    const onPayBlocked = vi.fn(async () => new Response('paid', { status: 200 }));
+    const guardedBlocked = createGuardedFetch({
+      guardUrl: GUARD_URL,
+      maxPerCallAtomic: '500000',
+      fetchImpl: fetchMixed,
+      onPaymentRequired: onPayBlocked,
+    });
+    await expect(guardedBlocked('https://api.servico.com/data')).rejects.toThrow(GuardBlockedError);
+    expect(onPayBlocked).not.toHaveBeenCalled();
+
+    // Quando todas são válidas, onPaymentRequired recebe apenas a opção checada (accepts[0]).
+    const validMulti: X402ChallengeV2 = {
+      ...mixedChallenge,
+      accepts: [
+        mixedChallenge.accepts[0]!,
+        { ...mixedChallenge.accepts[1]!, amount: '10000' },
+      ],
+    };
+    const fetchValidMulti = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ error: 'payment required' }), {
+          status: 402,
+          headers: {
+            'PAYMENT-REQUIRED': Buffer.from(JSON.stringify(validMulti), 'utf8').toString('base64'),
+          },
+        }),
+    );
+    let passedAcceptsLength = -1;
+    const onPayValid = vi.fn(async ({ challenge }: { challenge: X402ChallengeV2 }) => {
+      passedAcceptsLength = challenge.accepts.length;
+      return new Response('paid', { status: 200 });
+    });
+    const guardedValid = createGuardedFetch({
+      guardUrl: GUARD_URL,
+      maxPerCallAtomic: '500000',
+      allowlistDomains: ['api.servico.com'],
+      fetchImpl: fetchValidMulti,
+      onPaymentRequired: onPayValid,
+    });
+    const res = await guardedValid('https://api.servico.com/data');
+    expect(res.status).toBe(200);
+    expect(passedAcceptsLength).toBe(1);
+  });
 });

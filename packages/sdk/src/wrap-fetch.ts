@@ -272,7 +272,11 @@ export function createGuardedFetch(config: GuardedFetchConfig): typeof fetch {
       );
     }
 
-    const challenge = parsed.challenge;
+    const challenge: X402ChallengeV2 = {
+      ...parsed.challenge,
+      // Garante que o callback so possa pagar a opcao efetivamente inspecionada e reservada no budget.
+      accepts: [primaryOption],
+    };
     const requestedAmount = primaryOption.amount;
 
     // 2. Checagem prévia de hard cap (impede chamada paga à API se já não há orçamento).
