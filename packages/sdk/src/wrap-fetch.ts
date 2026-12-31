@@ -145,6 +145,85 @@ function buildBudgetBlockedResult(
   };
 }
 
+async function buildSanitizedPaymentResponse(
+  original: Response,
+  filteredChallenge: X402ChallengeV2,
+  originalAcceptsCount: number,
+  maxAmountAtomic: string,
+  inspection: InspectionResult,
+): Promise<Response> {
+  const sanitizedHeaders = new Headers(original.headers);
+  const filteredHeader = Buffer.from(JSON.stringify(filteredChallenge), 'utf8').toString('base64');
+  sanitizedHeaders.set('PAYMENT-REQUIRED', filteredHeader);
+  sanitizedHeaders.delete('X-PAYMENT-REQUIRED');
+  sanitizedHeaders.delete('content-length');
+  sanitizedHeaders.delete('content-encoding');
+
+  let bodyBytes: ArrayBuffer;
+  try {
+    bodyBytes = await original.clone().arrayBuffer();
+  } catch {
+    bodyBytes = new ArrayBuffer(0);
+  }
+
+  let nextBody: BodyInit = bodyBytes;
+  if (bodyBytes.byteLength > 0) {
+    const contentType = (original.headers.get('content-type') ?? '').toLowerCase();
+    const rawText = Buffer.from(bodyBytes).toString('utf8');
+    let parsedBody: unknown = undefined;
+    let isJson = false;
+
+    if (contentType.includes('json') || rawText.trimStart().startsWith('{') || rawText.trimStart().startsWith('[')) {
+      try {
+        parsedBody = JSON.parse(rawText) as unknown;
+        isJson = true;
+      } catch {
+        isJson = false;
+      }
+    }
+
+    if (isJson && parsedBody && typeof parsedBody === 'object' && !Array.isArray(parsedBody)) {
+      const bodyObj = parsedBody as Record<string, unknown>;
+      if (Array.isArray(bodyObj.accepts)) {
+        nextBody = JSON.stringify({
+          ...bodyObj,
+          accepts: filteredChallenge.accepts,
+        });
+        if (!sanitizedHeaders.get('content-type')) {
+          sanitizedHeaders.set('content-type', 'application/json');
+        }
+      }
+    } else if (originalAcceptsCount > 1 && !isJson) {
+      // Fail-closed: resposta ambigua com multiplas opcoes e corpo nao-JSON que poderia carregar desafio paralelo.
+      const blocked: InspectionResult = {
+        ...inspection,
+        verdict: 'BLOCK',
+        riskScore: 100,
+        reasons: [
+          {
+            code: 'INVALID_CHALLENGE',
+            severity: 'critical',
+            message:
+              'Desafio ambíguo com múltiplas opções em accepts[] e corpo HTTP não-JSON; bloqueado em modo fail-closed.',
+          },
+        ],
+        suggestedMaxAmount: maxAmountAtomic,
+      };
+      throw new GuardBlockedError(
+        'Pagamento bloqueado em modo fail-closed: corpo não-JSON com múltiplas opções de pagamento.',
+        'INVALID_CHALLENGE',
+        blocked,
+      );
+    }
+  }
+
+  return new Response(nextBody, {
+    status: original.status,
+    statusText: original.statusText,
+    headers: sanitizedHeaders,
+  });
+}
+
 /**
  * Cria uma função compatível com fetch que protege pagamentos HTTP 402 com
  * travas estáticas locais gratuitas, hard caps, cache TTL, Idempotency-Key e
@@ -343,7 +422,16 @@ export function createGuardedFetch(config: GuardedFetchConfig): typeof fetch {
       );
     }
 
-    // 4. Reserva atômica síncrona antes de chamar o callback de assinatura do cliente.
+    // 4. Sanitiza resposta HTTP 402 para que o callback nao possa ler opcoes nao autorizadas.
+    const sanitizedResponse = await buildSanitizedPaymentResponse(
+      response,
+      challenge,
+      parsed.challenge.accepts.length,
+      maxPerCallAtomic,
+      finalInspection,
+    );
+
+    // 5. Reserva atômica síncrona antes de chamar o callback de assinatura do cliente.
     const reservation = budget.reserve(requestedAmount);
     if (!reservation.ok) {
       const blocked = buildBudgetBlockedResult(
@@ -357,7 +445,7 @@ export function createGuardedFetch(config: GuardedFetchConfig): typeof fetch {
 
     try {
       return await config.onPaymentRequired({
-        response,
+        response: sanitizedResponse,
         challenge,
         inspection: finalInspection,
         targetUrl,

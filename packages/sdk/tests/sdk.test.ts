@@ -386,4 +386,148 @@ describe('packages/sdk — createGuardedFetch', () => {
     expect(res.status).toBe(200);
     expect(passedAcceptsLength).toBe(1);
   });
+
+  it('reescreve PAYMENT-REQUIRED, remove X-PAYMENT-REQUIRED e filtra accepts[] no corpo JSON da resposta', async () => {
+    const validMulti: X402ChallengeV2 = {
+      x402Version: 2,
+      resource: { url: 'https://api.servico.com/data' },
+      accepts: [
+        {
+          scheme: 'exact',
+          network: SUPPORTED_NETWORKS.BASE_MAINNET,
+          asset: CANONICAL_USDC_BY_NETWORK[SUPPORTED_NETWORKS.BASE_MAINNET],
+          amount: '5000',
+          payTo: PAYTO,
+        },
+        {
+          scheme: 'exact',
+          network: SUPPORTED_NETWORKS.BASE_SEPOLIA,
+          asset: CANONICAL_USDC_BY_NETWORK[SUPPORTED_NETWORKS.BASE_SEPOLIA],
+          amount: '9000',
+          payTo: PAYTO,
+        },
+      ],
+    };
+    const encoded = Buffer.from(JSON.stringify(validMulti), 'utf8').toString('base64');
+    const fetchMulti = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ error: 'payment required', accepts: validMulti.accepts }), {
+          status: 402,
+          headers: {
+            'Content-Type': 'application/json',
+            'PAYMENT-REQUIRED': encoded,
+            'X-PAYMENT-REQUIRED': encoded,
+          },
+        }),
+    );
+
+    let headerAccepts: unknown[] = [];
+    let bodyAccepts: unknown[] = [];
+    let hasLegacyHeader = true;
+
+    const guarded = createGuardedFetch({
+      guardUrl: GUARD_URL,
+      maxPerCallAtomic: '500000',
+      allowlistDomains: ['api.servico.com'],
+      fetchImpl: fetchMulti,
+      onPaymentRequired: async ({ response, challenge }) => {
+        expect(challenge.accepts).toHaveLength(1);
+        expect(challenge.accepts[0]?.amount).toBe('5000');
+
+        hasLegacyHeader = response.headers.has('X-PAYMENT-REQUIRED');
+        const pr = response.headers.get('PAYMENT-REQUIRED') ?? '';
+        const decoded = JSON.parse(Buffer.from(pr, 'base64').toString('utf8')) as X402ChallengeV2;
+        headerAccepts = decoded.accepts;
+
+        const body = (await response.json()) as { accepts: unknown[] };
+        bodyAccepts = body.accepts;
+        return new Response('paid', { status: 200 });
+      },
+    });
+
+    const res = await guarded('https://api.servico.com/data');
+    expect(res.status).toBe(200);
+    expect(hasLegacyHeader).toBe(false);
+    expect(headerAccepts).toHaveLength(1);
+    expect(bodyAccepts).toHaveLength(1);
+  });
+
+  it('aplica limite acumulado e concorrência com desafios multi-opção e fail-closed para corpo não-JSON ambíguo', async () => {
+    const validMulti: X402ChallengeV2 = {
+      x402Version: 2,
+      resource: { url: 'https://api.servico.com/data' },
+      accepts: [
+        {
+          scheme: 'exact',
+          network: SUPPORTED_NETWORKS.BASE_MAINNET,
+          asset: CANONICAL_USDC_BY_NETWORK[SUPPORTED_NETWORKS.BASE_MAINNET],
+          amount: '400000',
+          payTo: PAYTO,
+        },
+        {
+          scheme: 'exact',
+          network: SUPPORTED_NETWORKS.BASE_SEPOLIA,
+          asset: CANONICAL_USDC_BY_NETWORK[SUPPORTED_NETWORKS.BASE_SEPOLIA],
+          amount: '450000',
+          payTo: PAYTO,
+        },
+      ],
+    };
+    const encoded = Buffer.from(JSON.stringify(validMulti), 'utf8').toString('base64');
+
+    // Concorrência com limite horário de 500k: apenas 1 de 2 chamadas simultâneas (400k cada) pode passar.
+    const fetchConcurrent = vi.fn(async (input: Parameters<typeof fetch>[0]) => {
+      if (String(input) === GUARD_URL) {
+        await new Promise((r) => setTimeout(r, 20));
+        return new Response(JSON.stringify(makeAllowResult()), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: 'payment required' }), {
+        status: 402,
+        headers: { 'PAYMENT-REQUIRED': encoded },
+      });
+    });
+
+    const onPay = vi.fn(async () => new Response('paid', { status: 200 }));
+    const guardedConcurrent = createGuardedFetch({
+      guardUrl: GUARD_URL,
+      maxPerCallAtomic: '500000',
+      maxPerHourAtomic: '500000',
+      skipRemoteForAllowlist: false,
+      fetchImpl: fetchConcurrent,
+      onPaymentRequired: onPay,
+    });
+
+    const results = await Promise.allSettled([
+      guardedConcurrent('https://api.servico.com/data'),
+      guardedConcurrent('https://api.servico.com/data'),
+    ]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter((r) => r.status === 'rejected')).toHaveLength(1);
+    expect(onPay).toHaveBeenCalledTimes(1);
+
+    // Fail-closed para múltiplas opções em accepts[] com corpo não-JSON.
+    const fetchOpaque = vi.fn(
+      async () =>
+        new Response('Pay via option 2', {
+          status: 402,
+          headers: {
+            'Content-Type': 'text/plain',
+            'PAYMENT-REQUIRED': encoded,
+          },
+        }),
+    );
+    const onPayOpaque = vi.fn(async () => new Response('paid', { status: 200 }));
+    const guardedOpaque = createGuardedFetch({
+      guardUrl: GUARD_URL,
+      maxPerCallAtomic: '500000',
+      allowlistDomains: ['api.servico.com'],
+      fetchImpl: fetchOpaque,
+      onPaymentRequired: onPayOpaque,
+    });
+    await expect(guardedOpaque('https://api.servico.com/data')).rejects.toMatchObject({
+      name: 'GuardBlockedError',
+      code: 'INVALID_CHALLENGE',
+    });
+    expect(onPayOpaque).not.toHaveBeenCalled();
+  });
 });
