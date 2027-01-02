@@ -5,6 +5,8 @@ Guarded `fetch` wrapper for autonomous AI agents paying **HTTP 402 (`x402 v2`)**
 Runs free offline checks from `402guard-core` first, enforces atomic spend caps (per call, hour, and day), caches remote verdicts with `Idempotency-Key`, and defaults to **`fail-closed`** when a remote guard is unavailable.
 
 > **Static anti-SSRF scope:** Both local checks (`402guard-core`) and the default hosted inspection (`POST /api/v1/x402-guard`) perform **static** URL/IP/wildcard checks without external DNS resolution and do **not** protect against DNS rebinding (the caller performs the actual HTTP connection).
+>
+> **Single-option callback isolation (`>= 0.1.3`):** `createGuardedFetch` validates every entry in `accepts[]` against policy and spend caps, then reconstructs the HTTP `402` `Response` and `challenge` passed to `onPaymentRequired` with **only `accepts[0]`** (the budgeted option). As a trade-off, if a server lists an option your wallet cannot pay first and a compatible option second, the callback will not see the second option.
 
 ## Install
 
